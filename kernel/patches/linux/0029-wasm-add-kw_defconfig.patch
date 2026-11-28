@@ -37,8 +37,11 @@ front cost 760 KiB of RAM), TUN and MAGIC_SYSRQ.
 SECCOMP with SECCOMP_FILTER, for sandboxes (bubblewrap, browsers), adds
 12 KB.
 
-Off on purpose: BPF_SYSCALL and KEYS (systemd copes with ENOSYS),
-RSEQ (needs arch support), IPV6, and COREDUMP (the ELF core
+Enable Binder IPC, binderfs, and kernel networking interfaces that
+Android 12 netd expects.
+
+Off on purpose: KEYS (systemd copes with ENOSYS), RSEQ (needs
+arch support), and COREDUMP (the ELF core
 writer needs elf_core_copy_task_fpregs, which arch/wasm lacks, so a
 fault with a core limit would be a wasm trap).
 
@@ -54,16 +57,16 @@ calls. Built with FRAME_WARN=1024, no other function warns.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig | 186 +++++++++++++++++++++++++++++++++
- 1 file changed, 186 insertions(+)
+ arch/wasm/configs/kw_defconfig | 200 +++++++++++++++++++++++++++++++++
+ 1 file changed, 200 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
 
 diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
-index 00000000000..eb90662a5f9
+index 00000000000..09411a9dd38
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,200 @@
 +# unkernel: wasm64 kernel, emulated riscv64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -102,7 +105,8 @@ index 00000000000..eb90662a5f9
 +CONFIG_USERFAULTFD=y
 +# CONFIG_KALLSYMS is not set
 +# CONFIG_IO_URING is not set
-+# CONFIG_BPF_SYSCALL is not set
++CONFIG_BPF_SYSCALL=y
++CONFIG_CGROUP_BPF=y
 +# CONFIG_COREDUMP is not set
 +# CONFIG_SWAP is not set
 +# CONFIG_COMPAT_BRK is not set
@@ -130,7 +134,16 @@ index 00000000000..eb90662a5f9
 +CONFIG_VSOCKETS_DIAG=y
 +# CONFIG_VSOCKETS_LOOPBACK is not set
 +CONFIG_KWVSOCK=y
-+# CONFIG_IPV6 is not set
++# Android netd requires the netfilter logging socket and legacy iptables.
++CONFIG_IPV6=y
++CONFIG_IPV6_MULTIPLE_TABLES=y
++CONFIG_NETFILTER=y
++CONFIG_NETFILTER_ADVANCED=y
++CONFIG_NETFILTER_NETLINK_LOG=y
++CONFIG_NETFILTER_XTABLES=y
++CONFIG_NETFILTER_XTABLES_LEGACY=y
++CONFIG_IP_NF_IPTABLES_LEGACY=y
++CONFIG_IP6_NF_IPTABLES_LEGACY=y
 +# CONFIG_WIRELESS is not set
 +# CONFIG_ETHTOOL_NETLINK is not set
 +CONFIG_DEVTMPFS=y
@@ -224,6 +237,10 @@ index 00000000000..eb90662a5f9
 +# EROFS_FS_ZIP always brings, fails here: it maps scattered pages with
 +# vmap/vm_map_ram, which VMALLOC_FLAT cannot (ENOMEM). microLZMA is off.
 +CONFIG_MISC_FILESYSTEMS=y
++# Binder IPC for Android user space. Expose the standard devices on devtmpfs.
++CONFIG_ANDROID_BINDER_IPC=y
++CONFIG_ANDROID_BINDERFS=y
++CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
 +CONFIG_EROFS_FS=y
 +CONFIG_EROFS_FS_XATTR=y
 +CONFIG_EROFS_FS_POSIX_ACL=y

@@ -1,0 +1,39 @@
+From 8945ad76af7a7cd00d751b22492db84ac2fcbcb0 Mon Sep 17 00:00:00 2001
+From: unkernel <unkernel@localhost>
+Date: Sat, 28 Nov 2026 07:04:51 +0000
+Subject: [PATCH] wasm: expose the mmap compat tunable for Android init
+
+---
+ arch/wasm/Kconfig | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
+index ec1eda88f..e4813ccb8 100644
+--- a/arch/wasm/Kconfig
++++ b/arch/wasm/Kconfig
+@@ -42,6 +42,7 @@ config WASM
+ 	select HAVE_PAGE_SIZE_4KB
+ 	select VMALLOC_FLAT
+ 	select HAVE_ARCH_MMAP_RND_BITS
++	select HAVE_ARCH_MMAP_RND_COMPAT_BITS
+ 	select LOCK_MM_AND_FIND_VMA
+ 	select GENERIC_SMP_IDLE_THREAD if SMP
+ 	select ARCH_USE_QUEUED_RWLOCKS if SMP
+@@ -112,6 +113,14 @@ config ARCH_MMAP_RND_BITS_MIN
+ config ARCH_MMAP_RND_BITS_MAX
+ 	default 24
+ 
++# Android init configures this legacy tunable even for a 64-bit-only image.
++# It does not affect the native AArch64 mmap layout.
++config ARCH_MMAP_RND_COMPAT_BITS_MIN
++	default 16
++
++config ARCH_MMAP_RND_COMPAT_BITS_MAX
++	default 16
++
+ config PGTABLE_LEVELS
+ 	int
+ 	default 4
+-- 
+2.43.0
+

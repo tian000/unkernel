@@ -32,8 +32,10 @@
   to the main table without), VETH and DUMMY (built in, so a `dummy0` link
   exists at boot); together +64 KB raw, +24 KB gzip, 20 KiB RAM, no new
   imports (2026-11-17). tailscaled runs on `/dev/net/tun` with
-  `tailscale up --netfilter-mode=off` (no netfilter) over relayed (DERP)
+  `tailscale up --netfilter-mode=off` over relayed (DERP)
   connections; direct connections over UDP are untested.
+- Android: Binder IPC and binderfs for service calls; IPv6, legacy
+  iptables, netfilter logging, and cgroup BPF for `netd`.
 - OVERLAY_FS without optional features (data-disk.md; +116 KiB, 43 KiB
   gzip), the devices (devices.md), 9p (devices.md).
 - kwvirtio with DRM, DRM_VIRTIO_GPU and DRM_VIRTIO_GPU_KMS (devices.md),
@@ -66,8 +68,8 @@
 
 ## What is off
 
-- No netfilter. BPF_SYSCALL, KEYS, IPV6, modules, swap and kallsyms are
-  off. SECCOMP and SECCOMP_FILTER are on (filters run on the BPF
+- KEYS, modules, swap and kallsyms are off. SECCOMP and SECCOMP_FILTER
+  are on (filters run on the BPF
   interpreter; syscalls a filter always allows skip it).
 - IKCONFIG/IKCONFIG_PROC: clang crashes on `kernel/configs.o`.
 
@@ -83,8 +85,6 @@ has moved a lot:
 | SQUASHFS (zlib, xz, zstd; zstd now comes with EROFS) | +156 KB | +56 KB | 16 KiB | AppImage, snap |
 | TLS + CRYPTO_CHACHA20POLY1305 | +181 KB | +66 KB | 40 KiB | kTLS works, but curl, Node, Go, rustls, BoringSSL and busybox wget never use it |
 | IO_URING | +192 KB | +71 KB | 16 KiB | liburing, PostgreSQL |
-| IPV6 | +467 KB | +170 KB | 52 KiB | `::1` ping worked; out of scope for now |
-| BPF_SYSCALL + CGROUP_BPF | +903 KB | +313 KB | 112 KiB | `docker run` (runc/crun device cgroup) worked with it |
 
 ## Measuring an option
 
