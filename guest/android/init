@@ -1,0 +1,92 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+export PATH=/bin
+
+fail() {
+    echo "unkernel-android: $*" >&2
+    exec busybox sh
+}
+
+mkdir -p /dev /proc /sys /state /newroot
+mount -t devtmpfs -o mode=0755 devtmpfs /dev || fail devtmpfs
+mount -t proc proc /proc || fail proc
+mount -t sysfs sysfs /sys || fail sysfs
+cmdline=" $(busybox cat /proc/cmdline) "
+case "$cmdline" in
+    *" unkernel.android_display=phone "*)
+        set -- androidboot.redroid_width=720 androidboot.redroid_height=1600 androidboot.redroid_dpi=288
+        ;;
+    *)
+        set -- androidboot.redroid_width=384 androidboot.redroid_height=640
+        ;;
+esac
+case "$cmdline" in
+    *" unkernel.android_gpu=virgl "*)
+        set -- "$@" androidboot.redroid_gpu_mode=host androidboot.redroid_gpu_node=/dev/dri/renderD128
+        ;;
+    *)
+        set -- "$@" androidboot.redroid_gpu_mode=guest androidboot.redroid_fps=15
+        ;;
+esac
+case "$cmdline" in
+    *" unkernel.android_net=1 "*)
+        # Redroid generates Android's static Ethernet profile from the live
+        # interface and main routing table before Android starts netd.
+        busybox ip link set eth0 up || fail "Android Ethernet link"
+        busybox ip addr add 10.0.2.15/24 dev eth0 || fail "Android Ethernet address"
+        busybox ip route add default via 10.0.2.2 dev eth0 || fail "Android Ethernet gateway"
+        set -- "$@" androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=10.0.2.3
+        ;;
+esac
+mount -t tmpfs -o mode=0755 tmpfs /state || fail tmpfs
+mkdir -p /state/lower /state/upper /state/work
+mount -t ext4 -o ro /dev/wda /state/lower || fail "Android disk /dev/wda"
+mount -t overlay overlay -o lowerdir=/state/lower,upperdir=/state/upper,workdir=/state/work /newroot || fail overlay
+mkdir -p /newroot/.unkernel-initrd
+mkdir -p /newroot/unkernel
+busybox cp /probe.apk /newroot/unkernel/probe.apk || fail "probe APK"
+if [ -f /android-bridge.jar ]; then
+    busybox cp /android-bridge.jar /libandroid-bridge.so /newroot/unkernel/ || fail "Android bridge"
+fi
+case "$cmdline" in
+    *" unkernel.android_data=checkpoint "*)
+        mkdir -p /newroot/data
+        mount -t ext4 -o noatime /dev/wdb /newroot/data || fail "Android data disk /dev/wdb"
+        busybox chmod 0771 /newroot/data || fail "Android data permissions"
+        busybox chown 1000:1000 /newroot/data || fail "Android data owner"
+        ;;
+esac
+
+# This guest only executes AArch64 ELFs. Advertise that ABI and run its zygote.
+for prop in system/build.prop vendor/build.prop vendor/odm/etc/build.prop; do
+    busybox sed -i \
+        -e 's/^\(ro\.[^.]*\.product\.cpu\.abilist\)=.*/\1=arm64-v8a/' \
+        -e 's/^\(ro\.[^.]*\.product\.cpu\.abilist32\)=.*/\1=/' \
+        -e 's/^ro\.zygote=zygote64_32$/ro.zygote=zygote64/' \
+        "/newroot/$prop" || fail "$prop"
+done
+zygote=/newroot/system/etc/init/hw/init.zygote64
+busybox sed '/^service zygote_secondary /,$d' "${zygote}_32.rc" > "$zygote.rc" || fail zygote64
+
+# Load Redroid's existing ARM64 audio factories from an ARM64 vendor process.
+busybox cp /bin/audio-hal /newroot/vendor/bin/hw/android.hardware.audio.service || fail "audio HAL"
+
+# These Redroid services are 32-bit ELFs. Omit them from this ARM64-only
+# guest so their restart rules do not repeatedly bring down other services.
+for service in system/etc/init/mediaserver.rc \
+    vendor/etc/init/android.hardware.media.omx@1.0-service.rc \
+    vendor/etc/init/android.hardware.cas@1.2-service.rc; do
+    busybox rm -f "/newroot/$service" || fail "$service"
+done
+
+# The Wasm kernel's first root sits on nullfs. Move the mounts into the
+# Android root and use pivot_root, as the stock Unkernel init does.
+for fs in dev proc sys; do
+    mount --move "/$fs" "/newroot/$fs" || fail "move $fs"
+done
+cd /newroot || fail newroot
+pivot_root . .unkernel-initrd || fail pivot_root
+/.unkernel-initrd/bin/busybox umount -l /.unkernel-initrd
+export PATH=/system/bin:/vendor/bin
+exec /init qemu=1 androidboot.hardware=redroid androidboot.use_memfd=true "$@"

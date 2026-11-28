@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 unkernel contributors -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.unkernel.probe" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <application android:label="Unkernel APK Probe" android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:hardwareAccelerated="false">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".GlesActivity" android:exported="true" android:hardwareAccelerated="true" />
+        <activity android:name=".NetworkActivity" android:exported="true" />
+    </application>
+</manifest>

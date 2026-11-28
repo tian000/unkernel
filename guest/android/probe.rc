@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+
+service unkernel-control /unkernel/bin/kwbox tty serve
+    disabled
+    user root
+    group root
+    restart_period 1
+
+on post-fs-data
+    start unkernel-control

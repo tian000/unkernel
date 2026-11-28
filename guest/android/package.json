@@ -1,0 +1,7 @@
+{
+  "name": "unkernel-android-dev",
+  "private": true,
+  "dependencies": {
+    "ws": "8.23.1"
+  }
+}

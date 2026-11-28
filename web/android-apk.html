@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unkernel Android APK runner</title>
+<style>
+    body { margin: 2rem auto; max-width: 44rem; padding: 0 1rem; font: 16px system-ui; }
+    #startup-progress { width: min(100%, 25rem); height: .75rem; margin: 0 0 .75rem; accent-color: #6c53c9; }
+    #startup-progress:not([hidden]) { display: block; }
+    canvas { display: block; width: min(100%, 25rem, max(15rem, calc((100dvh - 10rem) * 0.45))); height: auto; cursor: pointer; touch-action: none; }
+    canvas[hidden] { display: none; }
+    pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; background: #eee; padding: .75rem; }
+</style>
+<h1>Unkernel Android APK runner</h1>
+<label>APK <input type="file" id="apk" accept=".apk"></label>
+<button type="button" id="start" disabled>Boot and launch APK</button>
+<button type="button" id="resume" hidden>Resume saved APK</button>
+<button type="button" id="save" hidden>Save browser snapshot</button>
+<p id="status" role="status">Choose an APK to run locally.</p>
+<progress id="startup-progress" max="100" aria-label="Android startup" aria-describedby="status" hidden></progress>
+<canvas id="display" hidden tabindex="0" aria-label="Android display"></canvas>
+<details>
+    <summary>Guest diagnostics</summary>
+    <p id="capture-stats"></p>
+    <pre id="diagnostics"></pre>
+</details>
+<script type="module" src="/src/android-apk.ts"></script>
+</html>

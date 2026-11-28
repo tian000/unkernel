@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Copyright (C) 2026 unkernel contributors -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unkernel APK probe</title>
+<style>
+    body { margin: 2rem auto; max-width: 44rem; padding: 0 1rem; font: 16px system-ui; }
+    img { display: block; max-width: 100%; height: auto; cursor: pointer; touch-action: manipulation; }
+    img[hidden] { display: none; }
+    pre { height: 14rem; overflow: auto; white-space: pre-wrap; background: #eee; padding: .75rem; }
+</style>
+<h1>Unkernel APK probe</h1>
+<button type="button" id="start">Boot Android</button>
+<p id="status" role="status">Ready to boot Android in this tab.</p>
+<img id="display" hidden alt="Android guest display. Click to tap.">
+<details>
+    <summary>Boot log</summary>
+    <pre id="log"></pre>
+</details>
+<script type="module" src="/src/android-probe.ts"></script>
+</html>
