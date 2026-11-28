@@ -124,7 +124,8 @@ const st_ok: u32 = 0;
 const st_smc: u32 = 1;
 const st_fault: u32 = 2;
 
-inline fn ld(comptime T: type, cpu: *Cpu, va: u64) ?T {
+inline fn ld(comptime T: type, cpu: *Cpu, addr: u64) ?T {
+    const va = c.dataAddress(addr);
     if (cpu.readFast(va, @sizeOf(T))) |hst| return Cpu.hostRead(T, hst);
     const v = ldSlow(T, cpu, va);
     if (cpu.priv.a64.fault != 0) {
@@ -139,7 +140,8 @@ noinline fn ldSlow(comptime T: type, cpu: *Cpu, va: u64) T {
         return 0;
     };
 }
-inline fn st(comptime T: type, cpu: *Cpu, va: u64, v: T) u32 {
+inline fn st(comptime T: type, cpu: *Cpu, addr: u64, v: T) u32 {
+    const va = c.dataAddress(addr);
     if (cpu.writeFast(va, @sizeOf(T))) |hst| {
         Cpu.hostWrite(T, hst, v);
         return st_ok;
@@ -155,7 +157,8 @@ noinline fn stSlow(comptime T: type, cpu: *Cpu, va: u64, v: T) u32 {
 /// check when both lie in one page, else two accesses in the reference
 /// order (the first fault wins).
 const Two = struct { a: u64, b: u64 };
-inline fn ld2(comptime T: type, cpu: *Cpu, va: u64) ?Two {
+inline fn ld2(comptime T: type, cpu: *Cpu, addr: u64) ?Two {
+    const va = c.dataAddress(addr);
     if (cpu.readFast(va, 2 * @sizeOf(T))) |hst|
         return .{ .a = Cpu.hostRead(T, hst), .b = Cpu.hostRead(T, hst + @sizeOf(T)) };
     const a = ld(T, cpu, va) orelse return null;
@@ -163,7 +166,8 @@ inline fn ld2(comptime T: type, cpu: *Cpu, va: u64) ?Two {
     return .{ .a = a, .b = b };
 }
 /// Store the low T of v[0..n] at va, va + size, ..., all or nothing.
-inline fn stN(comptime T: type, comptime n: usize, cpu: *Cpu, va: u64, v0: u64, v1: u64, v2: u64, v3: u64) u32 {
+inline fn stN(comptime T: type, comptime n: usize, cpu: *Cpu, addr: u64, v0: u64, v1: u64, v2: u64, v3: u64) u32 {
+    const va = c.dataAddress(addr);
     const v = [4]u64{ v0, v1, v2, v3 };
     if (cpu.writeFast(va, n * @sizeOf(T))) |hst| {
         inline for (0..n) |i| Cpu.hostWrite(T, hst + i * @sizeOf(T), @truncate(v[i]));
@@ -233,11 +237,11 @@ pub fn jitGeneric(x: u64, cpu: u64, raw: u64, pc: u64) callconv(.c) u64 {
 noinline fn ldrV(cpu: *Cpu, x: [*]u64, w: u64, imm: u64) Next {
     const b = slot(x, w, 2);
     const base = b.*;
-    const va = switch (fld(w, 5)) {
+    const va = c.dataAddress(switch (fld(w, 5)) {
         0 => base +% imm,
         1 => base +% (imm & all(fld(w, 6))),
         else => base +% op2(slot(x, w, 3).*, sh(w, 6), sh(w, 7), imm),
-    };
+    });
     const v: u64 = switch (sh(w, 4)) {
         0 => cpu.load(u8, va) catch return .fault,
         1 => cpu.load(u16, va) catch return .fault,

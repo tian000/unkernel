@@ -128,7 +128,7 @@ fn vaImm(e: *Emit, b: u8, off: u64) void {
             e.op(W.i64_add);
         }
     }
-    e.set(cm.l_va);
+    cm.setDataAddress(e);
 }
 
 /// l_va = slot b + op2(slot c), op2(v) = ((v << s1) >>a s2) & mask.
@@ -148,7 +148,7 @@ fn vaReg(e: *Emit, b: u8, c: u8, s1: u8, s2: u8, mask: u64) void {
         e.op(W.i64_and);
     }
     e.op(W.i64_add);
-    e.set(cm.l_va);
+    cm.setDataAddress(e);
 }
 
 /// Pre/post index: l_va = b + (pre ? imm : 0).

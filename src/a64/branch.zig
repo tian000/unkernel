@@ -250,7 +250,7 @@ fn enc(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) u32 {
 /// GVA, GZVA, ...) and every EL1 operation are ILLEGAL.
 fn sysOp(s: c.St, inst: u32, op1: u32, crn: u32, crm: u32, op2: u32, rt: u32) c.Error!c.Exit {
     if (op1 != 3 or crn != 7 or op2 != 1) return c.ill(s, inst);
-    const va = c.xr(s, rt);
+    const va = c.dataAddress(c.xr(s, rt));
     switch (crm) {
         4 => try dcZva(s, va),
         // DC CVAC, DC CVAU, DC CIVAC: no caches to clean, but the address

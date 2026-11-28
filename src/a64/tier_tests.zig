@@ -359,6 +359,44 @@ test "a64 tier: a fault in the middle of a block is precise" {
     try t.expectEqual(@as(u64, 0), std.mem.readInt(u64, m.at(0x40ff8)[0..8], .little));
 }
 
+test "a64 tier: tagged data addresses keep the tag in registers and alias in memory" {
+    for ([_]bool{ true, false }) |reference| {
+        var m = try Machine.init(t.allocator);
+        defer m.deinit();
+        const va = 0x40000;
+        const tagged = 0x0200_0000_0004_0000;
+        m.mapData(va, 1);
+        m.code(0x10000, &.{
+            0xf800_8420, // str x0, [x1], #8
+            A.ldrx(3, 2, 0),
+            0xc85f_7c44, // ldxr x4, [x2]
+            0xc805_7cc7, // stxr w5, x7, [x6]
+            A.ldrx(8, 6, 0),
+            A.svc,
+        });
+        // Warm both data TLBs so the eager wasm JIT can use its inline path.
+        try m.cpu.store(u64, va, 0);
+        _ = try m.cpu.load(u64, va);
+        if (jc.enabled) m.cpu.priv.jit.threshold = 0;
+        m.regs.x[0] = 0xfeed;
+        m.regs.x[1] = tagged;
+        m.regs.x[2] = 0xb400_0000_0004_0000;
+        m.regs.x[6] = va;
+        m.regs.x[7] = 0xbeef;
+        try expectEv(&m, mach.EV_SYSCALL, if (reference) m.runRef(1000) else m.run(1000));
+        try t.expectEqual(@as(u64, tagged + 8), m.regs.x[1]);
+        try t.expectEqual(@as(u64, 0xfeed), m.regs.x[3]);
+        try t.expectEqual(@as(u64, 0xfeed), m.regs.x[4]);
+        try t.expectEqual(@as(u64, 0), m.regs.x[5]);
+        try t.expectEqual(@as(u64, 0xbeef), m.regs.x[8]);
+        // An invalid bit below the tag must not alias the same mapped page.
+        m.code(0x11000, &.{A.ldrx(0, 1, 0)});
+        m.regs.x[1] = tagged | (1 << 48);
+        try expectEv(&m, mach.EV_FAULT, if (reference) m.runRef(1000) else m.run(1000));
+        try t.expectEqual(@as(u64, 0x0001_0000_0004_0000), m.cpu.ev.addr);
+    }
+}
+
 test "a64 tier: budgets that end inside a block, and the interrupt poll at block ends" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();

@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const ops = @import("../ops.zig");
+const c = @import("../common.zig");
 const jc = @import("../../emu/jitcore.zig");
 const jit = @import("emit.zig");
 const Use = jit.Use;
@@ -51,6 +52,13 @@ const W = jc.W;
 pub const l_npc: u32 = 4;
 pub const l_code: u32 = 5;
 pub const l_va: u32 = 6;
+
+/// Pop the computed data address and normalize it for TLB and monitor use.
+pub fn setDataAddress(e: *Emit) void {
+    e.k64(c.data_address_mask);
+    e.op(W.i64_and);
+    e.set(l_va);
+}
 pub const l_e: u32 = 7;
 pub const l_region: u32 = 8;
 pub const l_nzcv: u32 = 12;

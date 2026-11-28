@@ -397,31 +397,40 @@ fn ror(v: u64, r: u6, esize: u7) u64 {
 // (pairs, 128-bit, structures, DC ZVA) must not leave memory half written:
 // call `probeWrite` over the whole range before the first store.
 
+/// AArch64 user data accesses ignore the top byte (TBI0). The remaining
+/// high bits still reach the MMU, which rejects addresses outside its 48-bit
+/// user range. The original register value and writeback retain the tag.
+pub const data_address_mask: u64 = 0x00ff_ffff_ffff_ffff;
+
+pub inline fn dataAddress(va: u64) u64 {
+    return va & data_address_mask;
+}
+
 pub inline fn load(s: St, comptime T: type, va: u64) Error!T {
-    return s.m.load(T, va);
+    return s.m.load(T, dataAddress(va));
 }
 pub inline fn store(s: St, comptime T: type, va: u64, v: T) Error!void {
-    return s.m.store(T, va, v);
+    return s.m.store(T, dataAddress(va), v);
 }
 /// 16 bytes at va (two 64-bit accesses; no single-copy atomicity).
 pub fn load128(s: St, va: u64) Error!u128 {
-    const lo = try s.m.load(u64, va);
-    const hi = try s.m.load(u64, va +% 8);
+    const lo = try load(s, u64, va);
+    const hi = try load(s, u64, va +% 8);
     return v128(lo, hi);
 }
 /// 16 bytes at va, all or nothing.
 pub fn store128(s: St, va: u64, v: u128) Error!void {
     try probeWrite(s, va, 16);
     const h = lanes(u64, v);
-    try s.m.store(u64, va, h[0]);
-    try s.m.store(u64, va +% 8, h[1]);
+    try store(s, u64, va, h[0]);
+    try store(s, u64, va +% 8, h[1]);
 }
 /// Fault now, before anything is written, unless all of [va, va + len) is
 /// writable (len in 1..4096).
 pub fn probeWrite(s: St, va: u64, len: u64) Error!void {
-    try s.m.probe(va, .write);
+    try s.m.probe(dataAddress(va), .write);
     const last = va +% (len - 1);
-    if (last >> 12 != va >> 12) try s.m.probe(last, .write);
+    if (last >> 12 != va >> 12) try s.m.probe(dataAddress(last), .write);
 }
 /// Whether va is a multiple of `size` (a power of two); if not, records an
 /// alignment fault (the caller returns .trap).

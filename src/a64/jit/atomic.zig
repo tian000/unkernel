@@ -183,7 +183,7 @@ fn mask(size: u2) u64 {
 fn address(e: *Emit, a: A, at: At, write: bool) void {
     const bytes = @as(u64, 1) << a.size;
     cm.get(e, a.n);
-    e.set(cm.l_va);
+    cm.setDataAddress(e);
     if (bytes > 1) {
         e.get(cm.l_va);
         e.k64(bytes - 1);
@@ -316,7 +316,7 @@ pub fn emit(e: *Emit, a: A, at: At) void {
             cm.get(e, xs(a.t));
             e.k64(~@as(u64, zva - 1));
             e.op(W.i64_and);
-            e.set(cm.l_va);
+            cm.setDataAddress(e);
             e.tlbCheck(at.k, at.pc, jc.tlb_w_off, zva);
             if (e.mem32) e.op(W.i64_ext_u);
             e.set(l_host);

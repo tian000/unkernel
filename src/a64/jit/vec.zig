@@ -1907,7 +1907,7 @@ fn ldst1(e: *Emit, v: V, at: At) void {
     const per: u64 = if (v.q) 16 else 8;
     const load = v.k == .ld1;
     cm.get(e, v.n);
-    e.set(cm.l_va);
+    cm.setDataAddress(e);
     e.tlbCheck(at.k, at.pc, if (load) jc.tlb_r_off else jc.tlb_w_off, per * v.sh);
     if (e.mem32) e.op(W.i64_ext_u);
     e.set(lu);
@@ -1947,7 +1947,7 @@ fn pairEmit(e: *Emit, v: V, at: At) void {
         e.k64(v.imm);
         e.op(W.i64_add);
     }
-    e.set(cm.l_va);
+    cm.setDataAddress(e);
     e.tlbCheck(at.k, at.pc, if (load) jc.tlb_r_off else jc.tlb_w_off, 2 * n);
     if (e.mem32) e.op(W.i64_ext_u);
     e.set(lu);
@@ -1988,7 +1988,7 @@ fn pairEmit(e: *Emit, v: V, at: At) void {
 fn ldstSingle(e: *Emit, v: V, at: At) void {
     const n: u64 = @as(u64, 1) << v.size;
     cm.get(e, v.n);
-    e.set(cm.l_va);
+    cm.setDataAddress(e);
     e.tlbCheck(at.k, at.pc, if (v.k == .st1s) jc.tlb_w_off else jc.tlb_r_off, n);
     switch (v.k) {
         .ld1s => {

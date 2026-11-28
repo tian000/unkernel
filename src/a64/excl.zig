@@ -80,7 +80,7 @@ pub fn exec(s: c.St, inst: u32) c.Error!c.Exit {
 /// LDXR/LDAXR: load 1 << size bytes, zero-extended into Xt (Wt), and open
 /// the monitor on them.
 pub fn loadExclusive(s: c.St, size: u2, n: u32, t: u32) c.Error!c.Exit {
-    const va = c.xsp(s, n);
+    const va = c.dataAddress(c.xsp(s, n));
     const bytes = @as(u32, 1) << size;
     if (!c.checkAlign(s, va, bytes)) return .trap;
     const v = try loadAtomic(s, size, va);
@@ -92,7 +92,7 @@ pub fn loadExclusive(s: c.St, size: u2, n: u32, t: u32) c.Error!c.Exit {
 /// STXR/STLXR: store the low 1 << size bytes of Xt if the monitor holds
 /// exactly [va, va + size); Ws = 0 if stored, 1 if not. Closes the monitor.
 pub fn storeExclusive(s: c.St, size: u2, rs: u32, n: u32, t: u32) c.Error!c.Exit {
-    const va = c.xsp(s, n);
+    const va = c.dataAddress(c.xsp(s, n));
     const bytes = @as(u32, 1) << size;
     if (!c.checkAlign(s, va, bytes)) return .trap;
     const v = c.xr(s, t);
@@ -106,7 +106,7 @@ pub fn storeExclusive(s: c.St, size: u2, rs: u32, n: u32, t: u32) c.Error!c.Exit
 /// LDXP/LDAXP: two W (x = false) or X registers from [va, va + 8 or 16),
 /// aligned to the whole pair.
 pub fn loadExclusivePair(s: c.St, x: bool, n: u32, t: u32, t2: u32) c.Error!c.Exit {
-    const va = c.xsp(s, n);
+    const va = c.dataAddress(c.xsp(s, n));
     const bytes: u32 = if (x) 16 else 8;
     if (!c.checkAlign(s, va, bytes)) return .trap;
     var v1: u64 = undefined;
@@ -133,7 +133,7 @@ pub fn loadExclusivePair(s: c.St, x: bool, n: u32, t: u32, t2: u32) c.Error!c.Ex
 
 /// STXP/STLXP: store two W or X registers if the monitor holds the pair.
 pub fn storeExclusivePair(s: c.St, x: bool, rs: u32, n: u32, t: u32, t2: u32) c.Error!c.Exit {
-    const va = c.xsp(s, n);
+    const va = c.dataAddress(c.xsp(s, n));
     const bytes: u32 = if (x) 16 else 8;
     if (!c.checkAlign(s, va, bytes)) return .trap;
     const v1 = c.xr(s, t);
@@ -154,7 +154,7 @@ pub fn storeExclusivePair(s: c.St, x: bool, rs: u32, n: u32, t: u32, t2: u32) c.
 
 /// LDAR: an aligned load-acquire of 1 << size bytes.
 pub fn loadAcquire(s: c.St, size: u2, n: u32, t: u32) c.Error!c.Exit {
-    const va = c.xsp(s, n);
+    const va = c.dataAddress(c.xsp(s, n));
     if (!c.checkAlign(s, va, @as(u64, 1) << size)) return .trap;
     c.setX(s, t, try loadAtomic(s, size, va));
     return .next;
@@ -162,7 +162,7 @@ pub fn loadAcquire(s: c.St, size: u2, n: u32, t: u32) c.Error!c.Exit {
 
 /// STLR: an aligned store-release of the low 1 << size bytes of Xt.
 pub fn storeRelease(s: c.St, size: u2, n: u32, t: u32) c.Error!c.Exit {
-    const va = c.xsp(s, n);
+    const va = c.dataAddress(c.xsp(s, n));
     if (!c.checkAlign(s, va, @as(u64, 1) << size)) return .trap;
     const v = c.xr(s, t);
     switch (size) {
