@@ -30,7 +30,17 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 
 public final class Bridge {
+    private static native int openFramebuffer();
+    private static native void closeFramebuffer();
     private static native void publish(ByteBuffer pixels, int stride, int width, int height);
+    private static native Surface openGpuDisplay(int width, int height);
+    private static native long acquireGpuFrame(int timeout);
+    private static native void releaseGpuFrame();
+    private static native void closeGpuDisplay();
+    private static final PrintStream frames = new PrintStream(new FileOutputStream(FileDescriptor.out), true);
+    private static final Object gpuAckLock = new Object();
+    private static long gpuAck;
+    private static ImageReader framebufferReader;
     private static final PrintStream log = new PrintStream(new FileOutputStream(FileDescriptor.err), true);
     private static long down;
     private static float lastX, lastY;
@@ -46,7 +56,13 @@ public final class Bridge {
                 try {
                     String[] fields = line.split(" ", 4);
                     long now = SystemClock.uptimeMillis();
-                    if (fields[0].equals("key")) {
+                    if (fields[0].equals("frame") && fields.length == 3) {
+                        long seq = Long.parseLong(fields[1]);
+                        synchronized (gpuAckLock) {
+                            gpuAck = fields[2].equals("ok") ? seq : -seq;
+                            gpuAckLock.notifyAll();
+                        }
+                    } else if (fields[0].equals("key")) {
                         int key = Integer.parseInt(fields[1]);
                         inject.invoke(manager, new KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0), 0);
                         inject.invoke(manager, new KeyEvent(now, now, KeyEvent.ACTION_UP, key, 0), 0);
@@ -79,11 +95,99 @@ public final class Bridge {
         } catch (Throwable error) { error.printStackTrace(log); }
     }
 
+    private static void project(IBinder token, Surface target, int width, int height) throws Exception {
+        Class<?> transaction = Class.forName("android.view.SurfaceControl$Transaction");
+        Object t = transaction.getConstructor().newInstance();
+        try {
+            transaction.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(t, token, target);
+            transaction.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
+                    .invoke(t, token, 0, new Rect(0, 0, 720, 1600), new Rect(0, 0, width, height));
+            transaction.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(t, token, 0);
+            transaction.getMethod("apply").invoke(t);
+        } finally {
+            ((AutoCloseable) t).close();
+        }
+    }
+
+    private static void startFramebuffer(IBinder token, Handler handler) throws Exception {
+        final int mode = openFramebuffer();
+        if (mode == 0) throw new IllegalStateException("No usable Android framebuffer");
+        final int width = mode >>> 16, height = mode & 0xffff;
+        ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
+        reader.setOnImageAvailableListener(source -> {
+            try (Image image = source.acquireLatestImage()) {
+                if (image == null) return;
+                Image.Plane plane = image.getPlanes()[0];
+                publish(plane.getBuffer(), plane.getRowStride(), width, height);
+            } catch (RuntimeException error) { log.println("Android frame: " + error); }
+        }, handler);
+        try {
+            project(token, reader.getSurface(), width, height);
+            framebufferReader = reader;
+        } catch (Exception error) {
+            reader.close();
+            closeFramebuffer();
+            throw error;
+        }
+        log.println("Android display mirror ready");
+    }
+
+    private static boolean startGpu(IBinder token, Handler handler) throws Exception {
+        final int width = 450, height = 1000;
+        Surface surface = openGpuDisplay(width, height);
+        if (surface == null) return false;
+        try {
+            project(token, surface, width, height);
+        } catch (Exception error) {
+            closeGpuDisplay();
+            throw error;
+        } finally {
+            surface.release();
+        }
+        // Wait off the main looper. Keep ownership of exactly one frame
+        // until the browser has submitted its blit to the Virgl renderer.
+        new Thread(() -> {
+            String reason = "no shareable compositor texture";
+            try {
+                for (long seq = 1; ; seq++) {
+                    long resource = acquireGpuFrame(seq == 1 ? 8000 : -1);
+                    if (resource < 0) break;
+                    frames.println("gpu " + seq + " " + resource + " " + width + " " + height);
+                    long deadline = SystemClock.uptimeMillis() + 8000;
+                    synchronized (gpuAckLock) {
+                        while (gpuAck != seq && gpuAck != -seq) {
+                            long remaining = deadline - SystemClock.uptimeMillis();
+                            if (remaining <= 0) break;
+                            gpuAckLock.wait(remaining);
+                        }
+                        if (gpuAck != seq) {
+                            reason = "browser did not present the texture";
+                            break;
+                        }
+                    }
+                    releaseGpuFrame();
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+            final String fallbackReason = reason;
+            handler.post(() -> {
+                log.println("Android GPU display: " + fallbackReason + "; using framebuffer");
+                frames.println("fallback");
+                try { startFramebuffer(token, handler); }
+                catch (Exception error) { error.printStackTrace(log); }
+                finally { closeGpuDisplay(); }
+            });
+        }, "host-gpu-display").start();
+        return true;
+    }
+
     public static void main(String[] args) throws Exception {
         log.println("Starting Android bridge");
         if (Looper.myLooper() == null) Looper.prepareMainLooper();
         new Thread(Bridge::input, "host-input").start();
         if (args.length != 0) {
+            boolean loaded = false;
             try {
                 // ART isolates native class loaders from arbitrary system paths.
                 // Load our helper from app data, then unlink the already mapped ELF.
@@ -91,36 +195,31 @@ public final class Bridge {
                 try {
                     Files.copy(Paths.get("/unkernel/libandroid-bridge.so"), library, StandardCopyOption.REPLACE_EXISTING);
                     System.load(library.toString());
+                    loaded = true;
                 } finally {
                     Files.deleteIfExists(library);
                 }
-                // Keep the Android phone at 720×1600 while fitting kwfb's
-                // contiguous allocation limit at the same aspect ratio.
-                final int width = 450, height = 1000;
-                ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
-                reader.setOnImageAvailableListener(source -> {
-                    try (Image image = source.acquireLatestImage()) {
-                        if (image == null) return;
-                        Image.Plane plane = image.getPlanes()[0];
-                        publish(plane.getBuffer(), plane.getRowStride(), width, height);
-                    } catch (RuntimeException error) { log.println("Android frame: " + error); }
-                }, new Handler(Looper.myLooper()));
                 Class<?> surface = Class.forName("android.view.SurfaceControl");
                 IBinder token = (IBinder) surface.getMethod("createDisplay", String.class, boolean.class)
                         .invoke(null, "Unkernel mirror", false);
-                Class<?> transaction = Class.forName("android.view.SurfaceControl$Transaction");
-                Object t = transaction.getConstructor().newInstance();
-                transaction.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(t, token, reader.getSurface());
-                transaction.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
-                        .invoke(t, token, 0, new Rect(0, 0, 720, 1600), new Rect(0, 0, width, height));
-                transaction.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(t, token, 0);
-                transaction.getMethod("apply").invoke(t);
-                log.println("Android display mirror ready");
+                Handler handler = new Handler(Looper.myLooper());
+                boolean gpu = false;
+                if (args[0].equals("gpu")) {
+                    try { gpu = startGpu(token, handler); }
+                    catch (Exception error) { error.printStackTrace(log); }
+                }
+                if (!gpu) startFramebuffer(token, handler);
                 Looper.loop();
-                reader.close();
                 surface.getMethod("destroyDisplay", IBinder.class).invoke(null, token);
                 return;
-            } catch (Throwable error) { error.printStackTrace(log); }
+            } catch (Throwable error) {
+                error.printStackTrace(log);
+            } finally {
+                if (loaded) {
+                    if (framebufferReader != null) framebufferReader.close();
+                    closeFramebuffer();
+                }
+            }
         }
         Looper.loop();
     }

@@ -19,4 +19,5 @@ jar="$sdk/platforms/android-35/android.jar"
 javac --release 8 -cp "$jar" -d "$stage" "$src/Bridge.java"
 "$tools/d8" --min-api 31 --lib "$jar" --output "$out/android-bridge.jar" "$stage/dev/unkernel/bridge/Bridge.class"
 "$ndk/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android31-clang" \
-    -O2 -shared -fPIC -Wall -Wextra -Werror -o "$out/libandroid-bridge.so" "$src/framebuffer.c"
+    -O2 -shared -fPIC -Wall -Wextra -Werror -o "$out/libandroid-bridge.so" "$src/framebuffer.c" "$src/gpu-display.c" \
+    -landroid -lmediandk -lnativewindow

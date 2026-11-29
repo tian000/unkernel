@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { createKernel, webCpuBlocker, type Subprocess } from "../../js/web.ts";
+import { createKernel, webCpuBlocker, type KernelHandle, type Subprocess } from "../../js/web.ts";
 import { openAndroidFramebuffer } from "./android-vnc.ts";
 import { androidSession } from "./android-session.ts";
 
@@ -31,10 +31,13 @@ const cpuCount = Number(opts.get("cpus") ?? 1);
 const launchComponent = glesProbe ? "dev.unkernel.probe/.GlesActivity" : counterProbe ? "dev.unkernel.probe/.MainActivity" :
 	networkProbe ? "dev.unkernel.probe/.NetworkActivity" : opts.get("activity");
 const checkpoint = opts.get("checkpoint") === "1";
+const canSaveSnapshot = !checkpoint && (!useGpu || opts.get("snapshot") === "1") && !!navigator.storage?.getDirectory;
 const network = opts.get("net") === "1" || networkProbe;
 const relay = new URL("/_android-network/", location.href);
 relay.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const mirror = opts.get("display") !== "capture";
+const gpuDisplay = useGpu && opts.get("display") === "gpu";
+const measure = opts.get("perf") === "1";
 const session = androidSession(cpuCount, useGpu, checkpoint, dex64, launchComponent, builtinProbe, network);
 let saved = session.meta();
 let vm: Awaited<ReturnType<typeof createWorker>> | undefined;
@@ -63,6 +66,84 @@ let saving = false;
 let inputPointer: number | undefined;
 let inputMoves = 0;
 const inputEncoder = new TextEncoder();
+let wakeStartupPreview: (() => void) | undefined;
+
+type PreviewPath = "mirror" | "gpu-texture" | "scanout" | "screenshot" | "virtual";
+let measuredPath: PreviewPath | undefined;
+let lastChangedAt = 0;
+let inputAt = 0;
+let inputTimeout: number | undefined;
+let lastCapturePixels: Uint8ClampedArray<ArrayBuffer> | undefined;
+let measureCount = 0;
+
+function recordTiming(name: string, start: number, end: number) {
+	if (++measureCount === 1024) {
+		for (const entry of performance.getEntriesByType("measure")) {
+			if (entry.name.startsWith("unkernel.android.")) performance.clearMeasures(entry.name);
+		}
+		measureCount = 0;
+	}
+	performance.measure(`unkernel.android.${name}`, { start, end });
+}
+
+function samePixels(a: Uint8ClampedArray, b: Uint8ClampedArray) {
+	if (a.length !== b.length) return false;
+	const left = new Uint32Array(a.buffer, a.byteOffset, a.length / 4);
+	const right = new Uint32Array(b.buffer, b.byteOffset, b.length / 4);
+	for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+	return true;
+}
+
+function measuredFrame(path: PreviewPath) {
+	if (!measure || document.hidden) return;
+	// The mirror passes exact, already compared pixels. Sample the other paths
+	// to avoid reading the whole canvas back from the renderer for diagnostics.
+	if (path !== "mirror") {
+		sampleContext.drawImage(display, 0, 0, sample.width, sample.height);
+		const pixels = sampleContext.getImageData(0, 0, sample.width, sample.height).data;
+		if (path === measuredPath && lastCapturePixels && samePixels(pixels, lastCapturePixels)) return;
+		lastCapturePixels = pixels;
+	}
+	const now = performance.now();
+	if (measuredPath !== path) {
+		log(`\nPerf: display path ${path}\n`);
+		measuredPath = path;
+		lastChangedAt = 0;
+	}
+	if (lastChangedAt && previewRunning && now - lastChangedAt < 2000) {
+		recordTiming(`${path}.changed-frame-interval`, lastChangedAt, now);
+	}
+	lastChangedAt = now;
+	if (inputAt && now - inputAt < 2000) {
+		recordTiming(`${path}.input-to-canvas`, inputAt, now);
+		log(`Perf: pointer release to next changed ${path} frame: ${Math.round(now - inputAt)} ms\n`);
+		window.clearTimeout(inputTimeout);
+		inputAt = 0;
+	}
+}
+
+function timeInput() {
+	if (!measure) return;
+	inputAt = performance.now();
+	window.clearTimeout(inputTimeout);
+	inputTimeout = window.setTimeout(() => {
+		log("Perf: no changed frame within 2 s of pointer release.\n");
+		inputAt = 0;
+	}, 2000);
+}
+
+function waitForPreview(timeout: number) {
+	if (frameMirror || directGpuPreview || !mirror || !bridge || document.hidden) return Promise.resolve();
+	return new Promise<void>(resolve => {
+		const finish = () => {
+			wakeStartupPreview = undefined;
+			window.clearTimeout(timer);
+			resolve();
+		};
+		const timer = window.setTimeout(finish, timeout);
+		wakeStartupPreview = finish;
+	});
+}
 
 function hasVisiblePixels() {
 	sampleContext.drawImage(display, 0, 0, sample.width, sample.height);
@@ -81,6 +162,27 @@ async function run(file: string, args: string[], timeout = 30_000) {
 	const result = await vm!.exec(`/system/bin/${file}`, args, { user: "0", env, signal: AbortSignal.timeout(timeout) });
 	if (result.exitCode !== 0) throw new Error(`${file}: ${result.stderr || result.stdout || result.exitCode}`);
 	return result.stdout.trim();
+}
+
+async function launchInstalledApp() {
+	const launcherIntent = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"];
+	const resolved = launchComponent || (await run("cmd", ["package", "resolve-activity", "--brief", "--user", "0", ...launcherIntent, "-p", packageName]))
+		.split("\n").find(line => line.startsWith(packageName + "/"));
+	if (!resolved?.startsWith(packageName + "/")) throw new Error("Could not find a launch activity for the installed APK.");
+	await run("input", ["keyevent", "KEYCODE_WAKEUP"]).catch(() => {});
+	await run("wm", ["dismiss-keyguard"]).catch(() => {});
+	const launch = await run("am", ["start", "--user", "0", ...launcherIntent, "-n", resolved]);
+	log(`\n--- Launch result ---\n${launch}\n`);
+	if (launch.includes("Error:")) throw new Error(launch);
+}
+
+async function waitForAndroidServiceToStop(service: string) {
+	const deadline = performance.now() + 10_000;
+	do {
+		if (await run("getprop", ["init.svc." + service], 3000) === "stopped") return;
+		await delay(150);
+	} while (performance.now() < deadline);
+	throw new Error(`Android service ${service} did not stop.`);
 }
 
 function startupStatus(message: string, percent?: number) {
@@ -164,6 +266,7 @@ async function capturePreview() {
 		}
 	} finally {
 		const elapsed = performance.now() - started;
+		if (!failed && !frameMirror && !directGpuPreview) measuredFrame(virtualDisplay ? "virtual" : "screenshot");
 		if (failed && captureFormat === "raw") captureFormat = "png";
 		if (!failed && !measuredTrial) {
 			captureCost = captureCost ? captureCost * 0.75 + elapsed * 0.25 : elapsed;
@@ -261,12 +364,15 @@ async function collectGraphicsDiagnostics() {
 function listenForGpuFrames() {
 	const gpu = vm?.gl?.gpu;
 	if (!gpu) return;
+	let wasScanout = false;
 	const paint = () => {
-		if (document.hidden) return;
+		if (document.hidden || !readyForDisplay) return;
 		const scanout = gpu.scanout;
 		if (!scanout) {
-			if (directGpuPreview) {
+			if (wasScanout) {
+				wasScanout = false;
 				directGpuPreview = false;
+				frameMirror = false;
 				scheduleCapture(0);
 			}
 			return;
@@ -277,14 +383,20 @@ function listenForGpuFrames() {
 			display.height = scanout.height;
 		}
 		if (!gpu.drawFrame(context, resized)) return;
+		if (!directGpuPreview && !previewRunning && !hasVisiblePixels()) return;
+		wasScanout = true;
 		directGpuPreview = true;
 		previousPng = undefined;
 		display.hidden = false;
+		measuredFrame("scanout");
+		wakeStartupPreview?.();
 		captureStats.textContent = `Preview: direct virtio-gpu · ${scanout.seq} presented frames`;
 	};
+	const listener = new AbortController();
 	gpu.onFrame = paint;
-	document.addEventListener("visibilitychange", paint);
-	paint();
+	document.addEventListener("visibilitychange", paint, { signal: listener.signal });
+	void vm!.exited.then(() => listener.abort());
+	return paint;
 }
 
 function paintFrame(data: Uint8ClampedArray<ArrayBuffer>, width: number, height: number) {
@@ -293,6 +405,75 @@ function paintFrame(data: Uint8ClampedArray<ArrayBuffer>, width: number, height:
 		display.height = height;
 	}
 	context.putImageData(new ImageData(data, width, height), 0, 0);
+}
+
+async function receiveGpuFrames(proc: Subprocess, gpu: NonNullable<NonNullable<KernelHandle["gl"]>["gpu"]>) {
+	const reader = proc.stdout.getReader();
+	const decoder = new TextDecoder();
+	let buffer = "";
+	try {
+		for (;;) {
+			const { value, done } = await reader.read();
+			if (done || bridge !== proc) break;
+			buffer += decoder.decode(value as Uint8Array<ArrayBuffer>, { stream: true });
+			let newline;
+			while ((newline = buffer.indexOf("\n")) >= 0) {
+				const line = buffer.slice(0, newline).trim();
+				buffer = buffer.slice(newline + 1);
+				if (line === "fallback") {
+					if (!gpu.scanout) {
+						directGpuPreview = false;
+						scheduleCapture(0);
+					}
+					continue;
+				}
+				const match = /^gpu (\d+) (\d+) (\d+) (\d+)$/.exec(line);
+				if (!match) continue;
+				const [, seq, resource, width, height] = match.map(Number);
+				let success = true;
+				try {
+					if (!readyForDisplay || capturing || gpu.scanout) continue;
+					const bitmap = await gpu.image(resource!, { width, height, opaque: true });
+					if (!bitmap) throw new Error("Virgl resource has no drawable texture");
+					try {
+						if (bridge !== proc) return;
+						if (gpu.scanout) continue;
+						if (bitmap.width !== width || bitmap.height !== height) throw new Error("Unexpected texture size");
+						if (display.width !== width || display.height !== height) {
+							display.width = bitmap.width;
+							display.height = bitmap.height;
+						}
+						context.drawImage(bitmap, 0, 0);
+						if (!directGpuPreview && !previewRunning && !hasVisiblePixels()) continue;
+						if (!directGpuPreview) {
+							log("\nPreview switched to Android compositor GPU texture.\n");
+							captureStats.textContent = `Preview: Android compositor GPU texture (${width} × ${height})`;
+							directGpuPreview = true;
+							frameMirror = false;
+							display.hidden = false;
+							previousPng = undefined;
+						}
+						measuredFrame("gpu-texture");
+						wakeStartupPreview?.();
+					} finally {
+						bitmap.close();
+					}
+				} catch (error) {
+					success = false;
+					log(`\nAndroid GPU display: ${error}\n`);
+				} finally {
+					// Release the guest buffer only after submitting the blit, or
+					// after deciding to skip this frame.
+					if (bridge === proc) sendInput(`frame ${seq} ${success ? "ok" : "fallback"}`);
+				}
+			}
+			if (buffer.length > 1024) throw new Error("Invalid GPU display message");
+		}
+	} catch (error) {
+		log(`\nAndroid GPU display channel: ${error}\n`);
+	} finally {
+		await reader.cancel().catch(() => {});
+	}
 }
 
 async function startBridge() {
@@ -312,20 +493,24 @@ EOF
 : "${'${'}BOOTCLASSPATH:?zygote did not expose its boot classpath}"
 exec /system/bin/app_process64 /system/bin dev.unkernel.bridge.Bridge "$@"
 `;
+	const textureGpu = gpuDisplay ? vm?.gl?.gpu : undefined;
 	const proc = await vm!.spawn("/system/bin/sh",
-		["-c", launcher, "unkernel-android-bridge", ...(mirror ? ["display"] : [])],
+		["-c", launcher, "unkernel-android-bridge", ...(mirror ? [textureGpu ? "gpu" : "display"] : [])],
 		{ pty: false, user: "0", env: { ...env, CLASSPATH: "/unkernel/android-bridge.jar" } });
 	bridge = proc;
 	input = proc.stdin.getWriter();
 	const sink = new WritableStream<Uint8Array>({ write(bytes) { log(new TextDecoder().decode(bytes)); } });
 	void proc.stderr.pipeTo(sink).catch(() => {});
-	void proc.stdout.cancel().catch(() => {});
+	if (textureGpu) void receiveGpuFrames(proc, textureGpu);
+	else void proc.stdout.cancel().catch(() => {});
 	void proc.ended.then(end => {
 		if (bridge !== proc) return;
 		log(`\nAndroid bridge exited: ${JSON.stringify(end)}\n`);
 		input = undefined;
 		bridge = undefined;
+		if (textureGpu && !textureGpu.scanout) directGpuPreview = false;
 		frameMirror = false;
+		wakeStartupPreview?.();
 		cancelAnimationFrame(mirrorRaf);
 		scheduleCapture(0);
 	});
@@ -333,7 +518,8 @@ exec /system/bin/app_process64 /system/bin dev.unkernel.bridge.Bridge "$@"
 	let seq = -1;
 	let drawn = 0;
 	let lastSample = 0;
-	let oldPixels: Uint8ClampedArray<ArrayBuffer> | undefined;
+	let paintedPixels: Uint8ClampedArray<ArrayBuffer> | undefined;
+	let scratch: Uint8ClampedArray<ArrayBuffer> | undefined;
 	const listener = new AbortController();
 	void proc.ended.then(() => listener.abort());
 	const tick = (now: number) => {
@@ -343,18 +529,25 @@ exec /system/bin/app_process64 /system/bin dev.unkernel.bridge.Bridge "$@"
 		lastSample = now;
 		const updated = vm!.frameSeq;
 		if (updated !== seq) {
-			const frame = vm!.frame(oldPixels);
+			const frame = vm!.frame(scratch);
 			seq = updated;
-			if (!frame || frame.width !== 450 || frame.height !== 1000) return;
-			oldPixels = frame.data as Uint8ClampedArray<ArrayBuffer>;
-			paintFrame(oldPixels, frame.width, frame.height);
+			if (!frame || frame.width > 450 || frame.height > 1000 ||
+				Math.abs(frame.width * 20 - frame.height * 9) >= 20) return;
+			scratch = frame.data as Uint8ClampedArray<ArrayBuffer>;
+			// A new framebuffer sequence can contain the same pixels. Do not
+			// upload it again unless another path has taken over the canvas.
+			if (frameMirror && paintedPixels && samePixels(scratch, paintedPixels)) return;
+			paintFrame(scratch, frame.width, frame.height);
+			[paintedPixels, scratch] = [scratch, paintedPixels];
 			if (!frameMirror) {
 				if (!hasVisiblePixels()) return;
 				frameMirror = true;
 				display.hidden = false;
 				log("\nPreview switched to Android compositor mirror.\n");
 			}
-			captureStats.textContent = `Preview: Android compositor mirror · ${++drawn} presented frames`;
+			measuredFrame("mirror");
+			wakeStartupPreview?.();
+			captureStats.textContent = `Preview: Android compositor mirror (${frame.width} × ${frame.height}) · ${++drawn} canvas updates`;
 		} else {
 			vm!.requestFrame();
 		}
@@ -374,7 +567,8 @@ function recordVisible(bootStart: number) {
 	startupProgress.hidden = true;
 	status.textContent = `Android launched ${packageName}.`;
 	previewRunning = true;
-	save.hidden = useGpu || checkpoint || !navigator.storage?.getDirectory;
+	save.hidden = !canSaveSnapshot;
+	if (canSaveSnapshot) document.querySelector("#snapshot-note")!.removeAttribute("hidden");
 	activeUntil = performance.now() + 2000;
 	scheduleCapture(0);
 }
@@ -410,6 +604,8 @@ async function launch(restoring: boolean) {
 			if (reason) throw new Error(reason);
 		}
 		const bootStart = performance.now();
+		readyForDisplay = false;
+		directGpuPreview = false;
 		let releaseDisk: (() => void) | undefined;
 		if (checkpoint) {
 			await new Promise<void>((resolve, reject) => {
@@ -457,6 +653,11 @@ async function launch(restoring: boolean) {
 			if (!vm.gl?.gpu) throw new Error("The browser did not expose the virtio-gpu 3D renderer.");
 			log(`\nBrowser GPU: ${await vm.gl.ready}\n`);
 		}
+		if (restore && useGpu) {
+			startupStatus("Restarting Android graphics and services…");
+			await run("setprop", ["ctl.start", "lmkd"]);
+			await run("start", []);
+		}
 		const deadline = Date.now() + 300_000;
 		let ready = false;
 		let exited = false;
@@ -497,7 +698,7 @@ async function launch(restoring: boolean) {
 			const devices = await run("ls", ["-l", "/dev/dri"]).catch(String);
 			log(`\nAndroid graphics: EGL=${egl}, gralloc=${gralloc}\n${devices}\n`);
 		}
-		if (restore) await run("setprop", ["ctl.start", "lmkd"]).catch(() => {});
+		if (restore && !useGpu) await run("setprop", ["ctl.start", "lmkd"]).catch(() => {});
 		if (restoring) {
 			packageName = saved!.packageName;
 			if (!(await run("pm", ["path", packageName]).catch(() => "")).startsWith("package:")) {
@@ -537,20 +738,13 @@ async function launch(restoring: boolean) {
 			}
 		}
 		startupStatus(restore ? `Resuming ${packageName}…` : `Launching ${packageName}…`);
-		if (!restore) {
-			const launcherIntent = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"];
-			const resolved = launchComponent || (await run("cmd", ["package", "resolve-activity", "--brief", "--user", "0", ...launcherIntent, "-p", packageName]))
-				.split("\n").find(line => line.startsWith(packageName + "/"));
-			if (!resolved?.startsWith(packageName + "/")) throw new Error("Could not find a launch activity for the installed APK.");
-			await run("input", ["keyevent", "KEYCODE_WAKEUP"]).catch(() => {});
-			await run("wm", ["dismiss-keyguard"]).catch(() => {});
-			const launch = await run("am", ["start", "--user", "0", ...launcherIntent, "-n", resolved]);
-			log(`\n--- Launch result ---\n${launch}\n`);
-			if (launch.includes("Error:")) throw new Error(launch);
+		if (!restore || useGpu) {
+			await launchInstalledApp();
 			if (networkProbe) void reportNetworkProbe();
 		}
-		if (useGpu) listenForGpuFrames();
-		await startBridge().catch(error => log(`\nAndroid bridge: ${error}\n`));
+		const paintScanout = useGpu && mirror ? listenForGpuFrames() : undefined;
+		const startPreviewBridge = () => startBridge().catch(error => log(`\nAndroid bridge: ${error}\n`));
+		if (!gpuDisplay) await startPreviewBridge();
 		let blankFrames = 0;
 		const renderDeadline = Date.now() + 180_000;
 		while (Date.now() < renderDeadline && !exited) {
@@ -562,10 +756,15 @@ async function launch(restoring: boolean) {
 				try {
 					if (!readyForDisplay) {
 						readyForDisplay = true;
-						if (mirror && bridge) await delay(1800);
+						paintScanout?.();
+						// Attach the GPU surface after the app is in front, so a
+						// static first frame is not discarded before it can be shown.
+						if (gpuDisplay) await startPreviewBridge();
+						await waitForPreview(gpuDisplay ? 3500 : 1800);
 					}
 					const captured = frameMirror || directGpuPreview || (virtualDisplay ? (await virtualDisplay.frame(context), true) : await screencap());
-					if (captured && hasVisiblePixels()) {
+					if (captured && (frameMirror || directGpuPreview || hasVisiblePixels())) {
+						if (!frameMirror && !directGpuPreview) measuredFrame(virtualDisplay ? "virtual" : "screenshot");
 						recordVisible(bootStart);
 						if (glesProbe) void delay(2500).then(collectGraphicsDiagnostics);
 						if (opts.get("bridgeDebug") === "1") void delay(5000).then(async () => {
@@ -637,6 +836,7 @@ function point(event: PointerEvent) {
 function touch(action: number, event: PointerEvent) {
 	const [x, y] = point(event);
 	activeUntil = performance.now() + 2000;
+	if (action === 1) timeInput();
 	if (counterProbe && !frameMirror) {
 		if (action !== 1) return;
 		void run("am", ["broadcast", "-a", "dev.unkernel.probe.TAP_WINDOW", "-p", "dev.unkernel.probe",
@@ -675,11 +875,13 @@ display.addEventListener("keydown", event => {
 });
 
 save.addEventListener("click", async () => {
-	if (!vm || saving || useGpu || checkpoint || inputPointer !== undefined) return;
+	if (!vm || saving || !canSaveSnapshot || inputPointer !== undefined) return;
 	save.disabled = saving = true;
 	const started = performance.now();
-	status.textContent = "Saving the running Android session…";
+	startupStatus(useGpu ? "Stopping Android graphics for the snapshot…" : "Saving the running Android session…");
 	const proc = bridge;
+	let restartFramework = false;
+	let message: string;
 	try {
 		if (input) await input.close();
 		if (proc) await Promise.race([proc.ended, delay(5000).then(() => { if (bridge === proc) return proc.close(); })]);
@@ -695,20 +897,49 @@ save.addEventListener("click", async () => {
 		// lmkd owns the pressure trigger that starts the psimon kernel
 		// thread. Stop it only while the snapshot is being taken.
 		await run("setprop", ["ctl.stop", "lmkd"]);
-		for (let i = 0; i < 20; i++) {
-			if (await run("getprop", ["init.svc.lmkd"]) === "stopped") break;
-			await delay(100);
+		await waitForAndroidServiceToStop("lmkd");
+		if (useGpu) {
+			await virtualDisplay?.close();
+			virtualDisplay = undefined;
+			previousPng = undefined;
+			await run("am", ["force-stop", "--user", "0", packageName]);
+			// The snapshot does not include host GL objects. Release them using
+			// Android's normal service shutdown; the kernel still checks the GPU.
+			restartFramework = true;
+			await run("stop", []);
+			await run("stop", ["bootanim"]);
+			await run("setprop", ["sys.boot_completed", "0"]);
+			for (const service of ["zygote", "surfaceflinger", "audioserver", "netd", "bootanim"]) {
+				await waitForAndroidServiceToStop(service);
+			}
 		}
+		startupStatus("Saving the Android snapshot to this browser…");
 		const snapshot = await vm.snapshot({ dropCaches: true });
 		const size = await session.save(packageName, snapshot, session.meta()?.snapshot);
-		status.textContent = `Saved ${Math.round(size / 1048576)} MiB. Reload to resume this APK.`;
+		message = `Saved ${Math.round(size / 1048576)} MiB. Reload to resume this APK.`;
 		log(`\nAndroid snapshot saved: ${Math.round(performance.now() - started)} ms\n`);
 	} catch (error) {
-		status.textContent = `Could not save Android: ${error}`;
+		message = `Could not save Android: ${error}`;
+	}
+	try {
+		await run("setprop", ["ctl.start", "lmkd"]);
+		if (restartFramework) {
+			startupStatus("Restarting Android and reopening the APK…");
+			await run("start", []);
+			const deadline = performance.now() + 120_000;
+			while (await run("getprop", ["sys.boot_completed"], 8000) !== "1") {
+				if (performance.now() >= deadline) throw new Error("Android did not finish restarting.");
+				await delay(1000);
+			}
+		}
+		if (useGpu) await launchInstalledApp();
+		await startBridge();
+	} catch (error) {
+		message += ` Could not reopen the current session: ${error}`;
 	} finally {
-		await run("setprop", ["ctl.start", "lmkd"]).catch(() => {});
+		startupProgress.hidden = true;
+		status.textContent = message;
 		save.disabled = saving = false;
-		await startBridge().catch(error => log(`\nAndroid bridge: ${error}\n`));
 		scheduleCapture(0);
 	}
 });

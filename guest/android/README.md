@@ -49,7 +49,7 @@ directly into Android's package installer over the guest connection. If
 needed, pass `?activity=package.name%2F.MainActivity` to select the APK's
 entry activity. The guest uses the APK's ARM64 libraries and starts offline
 unless you enable networking. By default, writes are kept in RAM; use a checkpoint or
-a saved software snapshot to keep the APK across reloads.
+a saved browser snapshot to keep the APK across reloads.
 The APK runner boots a 720 × 1600 portrait display at 288 DPI, which gives
 Android apps a 400 × 889 dp layout.
 
@@ -66,11 +66,21 @@ The experimental APK runner accepts these URL options:
 - `dex64=1` selects ARM64 dex2oat before app installation, so its success
   and cost can be evaluated separately from boot and the GPU.
 
+- `gpu=virgl&display=gpu` shows the Android compositor's 450 × 1000 GPU
+  texture in the browser without copying it through `/dev/fb0`. When
+  sharing or displaying the texture fails, the bridge switches to the
+  framebuffer mirror. Rebuild the bridge and runner initrd to try it.
 - `display=capture` forces screenshot polling for comparison. Otherwise the
-  runner mirrors Android's composed display at 450 × 1000 into `/dev/fb0`
-  (Android still lays out at 720 × 1600) and falls back to
-  screenshots if the mirror produces no frame. The same persistent guest
-  process injects touch and basic keyboard input.
+  runner mirrors Android's composed display into `/dev/fb0`. It requests
+  450 × 1000 and uses a smaller portrait framebuffer if that is all the
+  guest can allocate. Android still lays out at 720 × 1600. If the mirror
+  produces no frame, the runner falls back to screenshots. The same
+  persistent guest process injects touch and basic keyboard input.
+- `perf=1` reports the display path and the time from pointer release to
+  the next changed canvas frame under **Guest diagnostics**. The browser
+  performance timeline also records intervals between changed frames less
+  than two seconds apart. These are canvas measurements; they do not
+  count frames that an app rendered but the browser did not show.
 - `checkpoint=1` keeps Android's installed APK and app data on a local
   browser disk. After the first install, **Launch installed APK** skips
   installation and boots a new Android guest. Each configuration has its
@@ -79,8 +89,13 @@ The experimental APK runner accepts these URL options:
   repair the installation on that disk.
 - With software graphics and no checkpoint disk, **Save browser snapshot**
   stores compressed guest memory in the browser and **Resume saved APK** restores
-  it on the next page load. Live virgl resources prevent this kind of
-  snapshot; use the installed APK checkpoint with virgl.
+  it on the next page load.
+- `gpu=virgl&snapshot=1` enables an experimental snapshot without a checkpoint
+  disk. Saving stops the app and the Android framework so they release their
+  graphics resources. Restoring restarts Android services and opens the APK
+  with its saved app data. It does not preserve the running app or GPU state.
+  Snapshots are stored without encryption and may contain app secrets; use
+  disposable test accounts.
 - `autorun=1` starts a previously saved session or checkpoint automatically.
 - `net=1` enables guest Ethernet. The Android Vite server relays TCP to
   public IPv4 hosts on ports 80 and 443; the guest handles HTTPS itself.
